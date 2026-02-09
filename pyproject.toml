@@ -1,0 +1,20 @@
+[project]
+name = "playwright_test_mcp"
+version = "0.1.0"
+description = "Playwright Test Automation with LangGraph and Streamlit"
+requires-python = ">=3.10"
+dependencies = [
+    "streamlit>=1.31.0",
+    "langchain>=0.1.0",
+    "langchain-openai>=0.0.5",
+    "langchain-core>=0.1.0",
+    "langchain-community",
+    "langgraph>=0.0.40",
+    "openai>=1.0.0",
+    "python-dotenv>=1.0.0",
+    "beautifulsoup4>=4.14.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
