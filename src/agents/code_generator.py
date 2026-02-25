@@ -1,0 +1,398 @@
+"""
+Code Generator Agent - Generate TypeScript test code from execution reports
+Purpose: Read test execution reports and produce automation code
+Does NOT interact with browser - that's Test Executor's job
+
+This is a SIMPLIFIED version of the old Generator that only handles code generation.
+"""
+
+import os
+import json
+import re
+from typing import Dict, List
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import HumanMessage
+
+from dotenv import load_dotenv
+load_dotenv()
+
+
+class CodeGenerator:
+    """Generate TypeScript test code from execution reports"""
+    
+    def __init__(self, model: str = "gpt-4o-mini", temperature: float = 0.7):
+        self.llm = ChatOpenAI(model=model, temperature=temperature)
+        self.generated_dir = "tests/generated_tests"
+        os.makedirs(self.generated_dir, exist_ok=True)
+    
+    def generate_from_execution_report(
+        self,
+        execution_report: Dict,
+        page_models: Dict,
+        page_model_files: Dict[str, str],
+        test_data_files: Dict[str, str],
+        home_url: str = None
+    ) -> Dict[str, str]:
+        """
+        Generate TypeScript test code from execution report
+        
+        Args:
+            execution_report: Report from TestExecutor with steps, verifications, etc.
+            page_models: Dict of page object models
+            page_model_files: Dict of page object file paths → code
+            test_data_files: Dict of test data file paths
+            home_url: Application URL
+            
+        Returns:
+            {filename: str, code: str, status: str}
+        """
+        print("\n" + "="*60)
+        print(f"CODE GENERATOR - {execution_report['scenario_name']}")
+        print("="*60 + "\n")
+        
+        scenario_id = execution_report.get("scenario_id", "unknown")
+        scenario_name = execution_report.get("scenario_name", "Unknown")
+        
+        # Determine filename from report or generate one
+        filename = self._determine_filename(execution_report, scenario_id)
+        
+        print(f"📝 Generating code for: {scenario_name}")
+        print(f"   Execution Status: {execution_report.get('execution_status', 'UNKNOWN')}")
+        print(f"   Steps: {len(execution_report.get('execution_trace', []))}")
+        print(f"   Target file: {filename}\n")
+        
+        # Only generate code for completed scenarios
+        if execution_report.get("execution_status") not in ["COMPLETED"]:
+            print(f"⚠️  Skipping code generation - execution status: {execution_report.get('execution_status', 'UNKNOWN')}")
+            return {
+                "filename": filename,
+                "code": "",
+                "status": "SKIPPED",
+                "reason": f"Execution status is {execution_report.get('execution_status', 'UNKNOWN')}, not COMPLETED"
+            }
+        
+        try:
+            # Calculate relative paths for imports
+            test_dir_depth = filename.count('/')
+            relative_prefix = '../' * test_dir_depth
+            
+            # Build page object imports
+            print("🔧 Building page object imports...")
+            page_imports_str, page_instances_str, available_methods_str = self._build_page_object_info(
+                page_models, 
+                page_model_files, 
+                relative_prefix
+            )
+            
+            # Build test data import
+            print("📦 Building test data imports...")
+            test_data_import, test_data_var = self._build_test_data_import(
+                test_data_files,
+                scenario_id,
+                relative_prefix
+            )
+            
+            # Format execution steps for LLM
+            print("📋 Formatting execution log...")
+            steps_text = self._format_execution_steps(execution_report.get('execution_trace', []))
+            
+            # Format verifications - from expected_results in parsed scenario (if available)
+            print("✅ Formatting expected results...")
+            verify_text = self._format_verifications(execution_report.get('expected_results', []))
+            
+            # Generate code using LLM
+            print("🤖 Generating TypeScript code...")
+            code = self._generate_typescript_code(
+                scenario_name=scenario_name,
+                scenario_id=scenario_id,
+                home_url=home_url,
+                test_data_var=test_data_var,
+                page_imports_str=page_imports_str,
+                test_data_import=test_data_import,
+                page_instances_str=page_instances_str,
+                steps_text=steps_text,
+                verify_text=verify_text,
+                available_methods_str=available_methods_str
+            )
+
+            # Prepend only relevant imports to the generated code
+            imports = []
+            if page_imports_str.strip():
+                imports.append(page_imports_str.strip())
+            if test_data_import.strip():
+                imports.append(test_data_import.strip())
+            imports.append("import { test, expect } from '@playwright/test';")
+            code = "\n".join(imports) + "\n\n" + code
+
+            # Save to file
+            output_file = f"{self.generated_dir}/{scenario_id}.spec.ts"
+            os.makedirs(os.path.dirname(output_file), exist_ok=True)
+            with open(output_file, 'w') as f:
+                f.write(code)
+            
+            print(f"✓ Code generated: {output_file}\n")
+            print("="*60)
+            print("✅ CODE GENERATION COMPLETE")
+            print("="*60 + "\n")
+            
+            return {
+                "filename": filename,
+                "code": code,
+                "status": "SUCCESS",
+                "output_file": output_file
+            }
+            
+        except Exception as e:
+            print(f"\n❌ Code generation error: {e}")
+            import traceback
+            traceback.print_exc()
+            
+            return {
+                "filename": filename,
+                "code": "",
+                "status": "ERROR",
+                "error": str(e)
+            }
+    
+    def generate_multiple(
+        self,
+        execution_reports: List[Dict],
+        page_models: Dict,
+        page_model_files: Dict[str, str],
+        test_data_files: Dict[str, str],
+        home_url: str = None
+    ) -> Dict:
+        """Generate code for multiple execution reports"""
+        
+        print("\n" + "="*60)
+        print(f"CODE GENERATOR - BATCH ({len(execution_reports)} scenarios)")
+        print("="*60 + "\n")
+        
+        results = {
+            "total": len(execution_reports),
+            "generated": 0,
+            "skipped": 0,
+            "failed": 0,
+            "tests": []
+        }
+        
+        for idx, report in enumerate(execution_reports, 1):
+            print(f"\n{'='*60}")
+            print(f"Generating {idx}/{len(execution_reports)}: {report.get('scenario_name')}")
+            print(f"{'='*60}")
+            
+            result = self.generate_from_execution_report(
+                execution_report=report,
+                page_models=page_models,
+                page_model_files=page_model_files,
+                test_data_files=test_data_files,
+                home_url=home_url
+            )
+            
+            results["tests"].append(result)
+            
+            if result["status"] == "SUCCESS":
+                results["generated"] += 1
+            elif result["status"] == "SKIPPED":
+                results["skipped"] += 1
+            else:
+                results["failed"] += 1
+        
+        # Print summary
+        print("\n" + "="*60)
+        print("📊 CODE GENERATION SUMMARY")
+        print("="*60)
+        print(f"Total:     {results['total']}")
+        print(f"✓ Generated: {results['generated']}")
+        print(f"⊘ Skipped:   {results['skipped']}")
+        print(f"✗ Failed:    {results['failed']}")
+        print("="*60 + "\n")
+        
+        return results
+    
+    # ========== Helper Methods ==========
+    
+    def _determine_filename(self, report: Dict, scenario_id: str) -> str:
+        """Determine output filename from report"""
+        # Try to get from scenario data if available
+        if 'file_path' in report:
+            filename = report['file_path']
+        else:
+            # Generate from scenario name
+            filename = f"tests/{scenario_id}.spec.ts"
+        
+        # Ensure tests/ prefix
+        if not filename.startswith("tests/"):
+            filename = f"tests/{filename}" if not filename.startswith("/") else f"tests{filename}"
+        
+        return filename
+    
+    def _build_page_object_info(
+        self, 
+        page_models: Dict, 
+        page_model_files: Dict[str, str], 
+        relative_prefix: str
+    ) -> tuple:
+        """Build page object imports, instances, and available methods"""
+        
+        page_imports = []
+        page_instances = []
+        available_methods = []
+        
+        for class_name, page_model in page_models.items():
+            # Find matching file
+            for page_file_path, page_code in page_model_files.items():
+                file_name = os.path.basename(page_file_path).replace('.ts', '')
+                expected_file = class_name.replace('Page', '')
+                expected_file = ''.join(['-' + c.lower() if c.isupper() else c for c in expected_file]).lstrip('-')
+                
+                if file_name == expected_file:
+                    import_path = f"{relative_prefix}output/pages/{file_name}"
+                    page_imports.append(f"import {{ {class_name} }} from '{import_path}';")
+                    instance_name = class_name[0].lower() + class_name[1:]
+                    page_instances.append(f"let {instance_name}: {class_name};")
+                    
+                    # Extract action methods from TypeScript code
+                    action_pattern = r'async (click|fill|select)(\w+)\([^)]*\)'
+                    for match in re.finditer(action_pattern, page_code):
+                        action_type = match.group(1)
+                        method_name = match.group(1) + match.group(2)
+                        element_name = match.group(2)
+                        available_methods.append(
+                            f"  {instance_name}.{method_name}() → {element_name} [{action_type}]"
+                        )
+                    break
+        
+        page_imports_str = "\n".join(page_imports)
+        page_instances_str = "\n    ".join(page_instances)
+        available_methods_str = "\n".join(available_methods[:60])
+        
+        return page_imports_str, page_instances_str, available_methods_str
+    
+    def _build_test_data_import(
+        self,
+        test_data_files: Dict[str, str],
+        scenario_id: str,
+        relative_prefix: str
+    ) -> tuple:
+        """Build test data import statement"""
+        
+        test_data_import = ""
+        test_data_var = ""
+        
+        # Try to match scenario ID
+        for data_file_path in test_data_files.keys():
+            data_file_name = os.path.basename(data_file_path).replace('.data.ts', '')
+            if data_file_name == scenario_id:
+                test_data_import = f"import {{ {data_file_name}Data }} from '{relative_prefix}output/test_data/{data_file_name}.data';"
+                test_data_var = f"{data_file_name}Data"
+                break
+        
+        # Fallback to first available
+        if not test_data_var and test_data_files:
+            data_file_path = next(iter(test_data_files.keys()))
+            data_file_name = os.path.basename(data_file_path).replace('.data.ts', '')
+            test_data_import = f"import {{ {data_file_name}Data }} from '{relative_prefix}output/test_data/{data_file_name}.data';"
+            test_data_var = f"{data_file_name}Data"
+        
+        return test_data_import, test_data_var
+    
+    def _format_execution_steps(self, steps: List[Dict]) -> str:
+        """Format execution steps for LLM prompt"""
+        
+        steps_text = ""
+        for step in steps:
+            phase = step.get('phase', 'execution')
+            step_num = step.get('step_num', '')
+            
+            if phase == 'navigation':
+                from_page = step.get('from_page', 'unknown')
+                to_page = step.get('to_page', 'unknown')
+                steps_text += f"\n[Navigation] From page '{from_page}': Click {step.get('element', '')} → Arrives at '{to_page}' page"
+            else:
+                steps_text += f"\n\n[Step {step_num}] {step.get('description', '')}"
+                steps_text += f"\n  Action: {step.get('action', '')}"
+                steps_text += f"\n  Element: {step.get('element', '')}"
+                if step.get('value'):
+                    steps_text += f"\n  Value: {step['value']}"
+                steps_text += f"\n  Locator: {step.get('locator', 'N/A')}"
+                steps_text += f"\n  Page Context: {step.get('from_page', step.get('to_page', 'unknown'))}"
+                steps_text += f"\n  Status: {step.get('status', 'UNKNOWN')}"
+        
+        return steps_text
+    
+    def _format_verifications(self, verifications: List[Dict]) -> str:
+        """Format verifications for LLM prompt"""
+        
+        return "\n".join([
+            f"- {v['expected']} {'✓ VERIFIED' if v.get('found', False) else '✗ NOT FOUND'}"
+            for v in verifications
+        ])
+    
+    def _generate_typescript_code(
+        self,
+        scenario_name: str,
+        scenario_id: str,
+        home_url: str,
+        test_data_var: str,
+        page_imports_str: str,
+        test_data_import: str,
+        page_instances_str: str,
+        steps_text: str,
+        verify_text: str,
+        available_methods_str: str
+    ) -> str:
+        """Generate TypeScript code using LLM - OPTIMIZED PROMPT"""
+        
+        # Compact, focused prompt
+        prompt = f"""Generate Playwright TypeScript test from execution report.
+
+SCENARIO: {scenario_name}
+URL: {home_url or 'Application URL'}
+TEST DATA: {test_data_var}
+
+=== EXECUTION LOG ===
+{steps_text}
+
+=== VERIFICATIONS ===
+{verify_text}
+
+=== AVAILABLE PAGE METHODS ===
+{available_methods_str}
+
+=== IMPORTS ===
+{page_imports_str}
+{test_data_import}
+
+=== INSTANCES ===
+{page_instances_str}
+
+RULES:
+1. Structure: test.use({{ storageState: 'auth_state.json' }}); + test.describe() + test('name', async ({{ page }}) => ...)
+2. FIRST line: await page.goto('{home_url}');
+3. Initialize page objects in beforeEach
+4. Use ACTION METHODS from page objects (clickXxx, fillXxx, selectXxx)
+5. NEVER use: page.click(), page.getByRole(), locator().click()
+6. Use test data variables: {test_data_var}.valid.data.fieldName
+7. Map page context to correct page object instance
+8. Use exact method names from available methods list
+9. Simple assertions: expect(page.getByText('text', {{exact: false}})).toBeVisible()
+
+Return ONLY TypeScript code, no markdown."""
+
+        try:
+            response = self.llm.invoke([HumanMessage(content=prompt)])
+            code = response.content.strip()
+            
+            # Clean up markdown fences if present
+            if code.startswith("```"):
+                parts = code.split("```")
+                code = parts[1] if len(parts) > 1 else code
+                if code.startswith("typescript") or code.startswith("ts"):
+                    code = code[10:] if code.startswith("typescript") else code[2:]
+                code = code.strip()
+            
+            return code
+            
+        except Exception as e:
+            return f"// Error generating code: {e}"

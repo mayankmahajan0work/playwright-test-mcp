@@ -18,6 +18,7 @@ class WorkflowState(TypedDict, total=False):
     user_story: str
     application_url: str
     seed_file_path: str
+    force_regenerate: bool
 
     # ═══════════════════════════════════════════════════
     # PHASE 1.5: UI Exploration (Explorer Agent)
@@ -37,6 +38,8 @@ class WorkflowState(TypedDict, total=False):
 
     navigation_steps: List[Dict]
     flow_file: str
+    final_snapshot_file: str
+    final_locators_file: str
 
     # ═══════════════════════════════════════════════════
     # PHASE 2: Page Modeling (NEW – Page_Modeler Agent)
@@ -87,7 +90,7 @@ class WorkflowState(TypedDict, total=False):
         'file_path': 'tests/account-management/create-account.spec.ts',
         'seed_file': 'tests/seed.spec.ts',
         'steps': [...],
-        'expected_results': [...]
+        'expected_results': [...]  # Should contain exactly ONE expected result per scenario
     }]
     """
 
@@ -130,7 +133,77 @@ class WorkflowState(TypedDict, total=False):
     """
 
     # ═══════════════════════════════════════════════════
-    # PHASE 7: Test Generation (Generator Agent – NOW PURE)
+    # PHASE 6.5: Test Execution (Test_Executor Agent)
+    # ═══════════════════════════════════════════════════
+    execution_summary: Dict[str, Any]
+    """
+    Summary of test execution results.
+
+    Format:
+    {
+        'total': 5,
+        'passed': 3,
+        'failed': 1,
+        'blocked': 1,
+        'error': 0
+    }
+    """
+
+    execution_reports: List[Dict]
+    """
+    Detailed execution reports from TestExecutor.
+    Each report contains steps, verifications, screenshots, proof messages, etc.
+    Verification format:
+    {
+        'expected': str,
+        'actual': str,
+        'outcome': str,
+        'error': str,
+        'reason': str,
+        'proof_message': str,
+        'proof_screenshot_path': str
+    }
+    """
+
+    selected_for_codegen: List[str]
+    """Scenario IDs selected for code generation after execution"""
+
+    # ═══════════════════════════════════════════════════
+    # PHASE 6.7: Results Analysis (Results_Generator Agent)
+    # ═══════════════════════════════════════════════════
+    results_analysis: Dict[str, Any]
+    """
+    Intelligent analysis of execution results vs expected outcomes.
+    
+    Format:
+    {
+        'total': 5,
+        'passed': 3,
+        'failed': 1,
+        'ambiguous': 1,
+        'error': 0,
+        'scenarios': [
+            {
+                'scenario_id': 'scenario_1',
+                'overall_verdict': 'PASS',
+                'confidence_score': 0.95,
+                'verifications': [
+                    {
+                        'expected': 'Lead should be saved successfully',
+                        'actual': 'Confirmation: Lead John Doe created',
+                        'outcome': 'PASS',
+                        'confidence': 0.95,
+                        'reasoning': 'Success message matches expected outcome',
+                        'evidence': ['screenshot_1.png', 'snapshot_line_45']
+                    }
+                ]
+            }
+        ]
+    }
+    """
+
+    # ═══════════════════════════════════════════════════
+    # PHASE 7: Test Generation (Generator Agent)
     # ═══════════════════════════════════════════════════
     test_scripts: Dict[str, str]
     """
@@ -182,6 +255,10 @@ class WorkflowState(TypedDict, total=False):
         "revision_feedback",
         "scenario_selection",
         "test_data_generation",
+        "test_execution",
+        "results_analysis",
+        "execution_results",
+        "code_generation",
         "generation",
         "complete"
     ]
@@ -204,12 +281,15 @@ def create_initial_state() -> WorkflowState:
         "user_story": "",
         "application_url": "",
         "seed_file_path": "tests/seed.spec.ts",
+        "force_regenerate": False,
 
         # Explorer
         "explorer_file": "",
         "discovered_pages": [],
         "navigation_steps": [],
         "flow_file": "",
+        "final_snapshot_file": "",
+        "final_locators_file": "",
 
         # Page Modeler (NEW)
         "page_model": {},
@@ -220,6 +300,7 @@ def create_initial_state() -> WorkflowState:
         "test_plan_file_path": "",
         "previous_test_plan": None,
         "parsed_scenarios": [],
+        "expected_results": {},  # scenario_id -> expected_results
 
         # Review
         "review_status": "pending",
@@ -232,6 +313,14 @@ def create_initial_state() -> WorkflowState:
         # Test Data (NEW)
         "test_data": {},
         "test_data_files": {},
+
+        # Test Execution (NEW)
+        "execution_summary": {},
+        "execution_reports": [],
+        "selected_for_codegen": [],
+
+        # Results Analysis (NEW)
+        "results_analysis": {},
 
         # Generation
         "test_scripts": {},

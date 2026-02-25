@@ -1,7 +1,13 @@
+
 """
 Streamlit UI for 2-Agent Test Automation Workflow
 Adapted for Pure Generator + Page_Modeler architecture
 """
+
+# Ensure src/ is on sys.path for both python and streamlit execution
+import sys
+import os
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import streamlit as st
 import os
@@ -12,13 +18,16 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from workflow_3.state import create_initial_state
-from workflow_3.agents.planner import SimplePlanner
-from workflow_3.agents.generator import SimpleGenerator
-from workflow_3.agents.explorer import SimpleExplorer
-from workflow_3.agents.page_modeler import PageModeler
-from workflow_3.agents.test_data_generator import TestDataGenerator
-from workflow_3.utils.streamlit_utils import _parse_scenarios_from_markdown
+
+from src.core.state import create_initial_state
+from src.agents.planner import SimplePlanner
+from src.agents.explorer import SimpleExplorer
+from src.agents.page_modeler import PageModeler
+from src.agents.test_data_generator import TestDataGenerator
+from src.agents.test_executor import TestExecutor
+from src.agents.results_generator import ResultsGenerator
+from src.agents.code_generator import CodeGenerator
+from src.utils.streamlit_utils import _parse_scenarios_from_markdown
 
 
 # -------------------------------
@@ -60,11 +69,11 @@ if 'workflow_state' not in st.session_state:
 # -------------------------------
 
 st.title("🤖 Test Automation Agent")
-st.markdown("*Agent Workflow: Explorer → Page Modeler → Planner → Test Data Generator → Generator*")
+st.markdown("*Agent Workflow: Explorer → Page Modeler → Planner → Test Executor → Results Generator → Code Generator*")
 
 # Progress bar
 progress_steps = [
-    "Input", "Explorer", "Page Modeler", "Planner", "Review", "Test Data", "Selection", "Generation", "Download"
+    "Input", "Explorer", "Page Modeler", "Planner", "Review", "Test Data", "Execute Tests", "Analyze Results", "Generate Code", "Download"
 ]
 step_map = {
     "input": 1,
@@ -73,9 +82,11 @@ step_map = {
     "planning": 4,
     "review": 5,
     "test_data_generation": 6,
-    "scenario_selection": 7,
-    "generation": 8,
-    "complete": 9
+    "test_execution": 7,
+    "results_analysis": 8,
+    "execution_results": 8,  # Alias for backward compatibility
+    "code_generation": 9,
+    "complete": 10
 }
 current_step = st.session_state.workflow_state.get("current_step", "input")
 step_idx = step_map.get(current_step, 1)
@@ -122,20 +133,6 @@ if current_step == "input":
             help="Check this to regenerate page snapshots and models even if they already exist"
         )
 
-        st.markdown("### Upload Files (Optional)")
-        page_model_files = st.file_uploader(
-            "Page Model JSON Files",
-            type="json",
-            accept_multiple_files=True,
-            help="Upload JSON files describing page models"
-        )
-        test_data_files = st.file_uploader(
-            "Test Data JSON Files",
-            type="json",
-            accept_multiple_files=True,
-            help="Upload JSON files containing test input data"
-        )
-
     with col2:
         st.info("**Instructions:**\n1. Provide a clear user story\n2. Enter application URL\n3. Upload optional page models and test data\n4. Click Explore App")
 
@@ -145,24 +142,6 @@ if current_step == "input":
         state['application_url'] = application_url
         state['seed_file_path'] = seed_file
         state['force_regenerate'] = force_regenerate
-
-        # Read uploaded Page Model JSON files
-        page_models = {}
-        for file in page_model_files or []:
-            try:
-                page_models[file.name] = json.load(file)
-            except Exception as e:
-                st.warning(f"⚠ Could not parse {file.name}: {e}")
-        # Remove assignment to undefined key 'page_models'
-
-        # Read uploaded Test Data JSON files
-        test_data = {}
-        for file in test_data_files or []:
-            try:
-                test_data[file.name] = json.load(file)
-            except Exception as e:
-                st.warning(f"⚠ Could not parse {file.name}: {e}")
-        state['test_data'] = test_data
 
         # Run Explorer agent and show spinner
         with st.spinner("Running Explorer agent..."):
@@ -253,10 +232,14 @@ elif current_step == "page_modeling":
                 os.makedirs("output/snapshots", exist_ok=True)
                 snapshot_path = f"output/snapshots/{page_name}_snapshot.md"
                 locators_path = f"output/locators/{page_name}_locators.json"
-                with open(snapshot_path, "wb") as f:
-                    f.write(snapshot_file.read())
-                with open(locators_path, "wb") as f:
-                    f.write(locators_file.read())
+                
+                if snapshot_file is not None:
+                    with open(snapshot_path, "wb") as f:
+                        f.write(snapshot_file.read())
+                if locators_file is not None:
+                    with open(locators_path, "wb") as f:
+                        f.write(locators_file.read())
+                
                 modeler = PageModeler()
                 result = modeler.build_page_model(
                     final_snapshot_file=snapshot_path,
@@ -303,7 +286,7 @@ elif current_step == "planning":
                 home_url=state.get('application_url', ''),
                 seed_file_path=state.get('seed_file_path', ''),
                 flow_file=state.get('flow_file', ""),
-                page_model=page_model if page_model else None
+                page_model=page_model if page_model else {}
             )
 
             parsed_scenarios = _parse_scenarios_from_markdown(result['markdown'])
@@ -433,7 +416,7 @@ elif current_step == "test_data_generation":
             state['test_data_files'] = result.get('test_data_files', {})
             
             st.success(f"✅ Test data generated for {len(result.get('test_data_files', {}))} scenarios.")
-            st.session_state.workflow_state["current_step"] = "scenario_selection"
+            st.session_state.workflow_state["current_step"] = "test_execution"
             st.rerun()
         except Exception as e:
             st.error(f"❌ Test Data Generator error: {e}")
@@ -447,76 +430,326 @@ elif current_step == "test_data_generation":
         st.rerun()
 
 # -------------------------------
-# STEP 7: Scenario Selection
+# STEP 7: Test Execution
 # -------------------------------
-elif current_step == "scenario_selection":
-    st.header("🎯 Step 7: Select Scenarios to Generate")
+elif current_step == "test_execution":
+    st.header("🧪 Step 7: Execute Test Scenarios")
     state = st.session_state.workflow_state
+    
+    st.info("📍 Select scenarios to execute on the live application")
+    
+    # Scenario selection
     selected_ids = []
     for s in state.get('parsed_scenarios', []):
-        if st.checkbox(f"{s.get('suite_name', '')} - {s.get('scenario_name', '')}", key=s.get('id', '')):
+        if st.checkbox(
+            f"{s.get('suite_name', '')} - {s.get('scenario_name', '')}", 
+            key=f"exec_{s.get('id', '')}",
+            value=True  # Pre-select all by default
+        ):
             selected_ids.append(s.get('id', ''))
-
-    col1, col2 = st.columns([1,3])
+    
+    col1, col2 = st.columns([1, 3])
     with col1:
-        if st.button("▶ Generate Tests", disabled=not selected_ids):
-            state['selected_scenario_ids'] = selected_ids
-            st.session_state.workflow_state["current_step"] = "generation"
+        if st.button("▶ Execute Tests", disabled=not selected_ids, key="execute_tests_btn"):
+            with st.spinner(f"Executing {len(selected_ids)} test scenarios..."):
+                try:
+                    executor = TestExecutor()
+                    selected_scenarios = [s for s in state.get('parsed_scenarios', []) if s.get('id', '') in selected_ids]
+                    
+                    # TestExecutor now returns execution reports (not pass/fail verdicts)
+                    execution_reports = executor.execute_multiple_scenarios(
+                        scenarios=selected_scenarios,
+                        seed_file_path=state.get('seed_file_path', 'tests/seed.spec.ts'),
+                        home_url=state.get('application_url', ''),
+                        flow_file=state.get('flow_file', ''),
+                        test_data=state.get('test_data', {})
+                    )
+                    
+                    state['execution_reports'] = execution_reports
+                    
+                    st.success(f"✅ Execution complete for {len(execution_reports)} scenarios")
+                    st.session_state.workflow_state["current_step"] = "results_analysis"
+                    st.rerun()
+                    
+                except Exception as e:
+                    st.error(f"❌ Test execution error: {e}")
+                    import traceback
+                    st.error(traceback.format_exc())
+    
+    with col2:
+        if st.button("← Back to Test Data", key="back_to_test_data_btn"):
+            st.session_state.workflow_state["current_step"] = "test_data_generation"
+            st.rerun()
+
+# -------------------------------
+# STEP 8: Results Analysis
+# -------------------------------
+elif current_step == "results_analysis":
+    st.header("🔍 Step 8: Analyze Test Results")
+    state = st.session_state.workflow_state
+    
+    st.info("📍 Analyzing execution reports against expected results...")
+    
+    execution_reports = state.get('execution_reports', [])
+    parsed_scenarios = state.get('parsed_scenarios', [])
+    
+    # Debug: Check if execution_reports is valid
+    st.write(f"**Debug Info:**")
+    st.write(f"- Execution reports count: {len(execution_reports)}")
+    st.write(f"- Execution reports type: {type(execution_reports)}")
+    if execution_reports:
+        st.write(f"- First report type: {type(execution_reports[0])}")
+        if isinstance(execution_reports[0], dict):
+            st.write(f"- First report keys: {list(execution_reports[0].keys())}")
+        else:
+            st.error(f"⚠️ Invalid execution reports format! Expected list of dicts, got list of {type(execution_reports[0])}")
+            st.write("Please re-run test execution.")
+    
+    if st.button("🔍 Analyze Results", key="analyze_results_btn", disabled=not execution_reports or not isinstance(execution_reports[0] if execution_reports else None, dict)):
+        with st.spinner(f"Analyzing {len(execution_reports)} execution reports..."):
+            try:
+                results_gen = ResultsGenerator()
+                
+                # Generate results analysis
+                results_analysis = results_gen.generate_batch_results(
+                    execution_reports=execution_reports,
+                    parsed_scenarios=parsed_scenarios
+                )
+                
+                state['results_analysis'] = results_analysis
+                
+                st.success(f"✅ Analysis complete: {results_analysis['passed']} passed, {results_analysis['failed']} failed")
+                st.session_state.workflow_state["current_step"] = "execution_results"
+                st.rerun()
+                
+            except Exception as e:
+                st.error(f"❌ Results analysis error: {e}")
+                import traceback
+                st.error(traceback.format_exc())
+    
+    if st.button("← Back to Test Execution", key="back_to_execution_btn"):
+        st.session_state.workflow_state["current_step"] = "test_execution"
+        st.rerun()
+
+# -------------------------------
+# STEP 9: View Results
+# -------------------------------
+elif current_step == "execution_results":
+    st.header("📊 Step 9: Test Results & Verification")
+    state = st.session_state.workflow_state
+    
+    results_analysis = state.get('results_analysis', {})
+    
+    # Summary metrics
+    col1, col2, col3, col4, col5 = st.columns(5)
+    with col1:
+        st.metric("✅ Passed", results_analysis.get('passed', 0))
+    with col2:
+        st.metric("❌ Failed", results_analysis.get('failed', 0))
+    with col3:
+        st.metric("❓ Ambiguous", results_analysis.get('ambiguous', 0))
+    with col4:
+        st.metric("⚠️ Errors", results_analysis.get('error', 0))
+    with col5:
+        st.metric("📊 Total", results_analysis.get('total', 0))
+    
+    st.divider()
+    
+    # Detailed results in tabs or collapsed sections
+    st.subheader("📋 Detailed Verification Results")
+    
+    for idx, result in enumerate(results_analysis.get('scenarios', []), 1):
+        verdict = result.get('overall_verdict', 'UNKNOWN')
+        scenario_id = result.get('scenario_id', 'unknown')
+        confidence = result.get('confidence_score', 0.0)
+        
+        # Verdict icon
+        verdict_icon = {
+            'PASS': '✅',
+            'FAIL': '❌',
+            'AMBIGUOUS': '❓',
+            'ERROR': '⚠️'
+        }.get(verdict, '❓')
+        
+        with st.expander(f"{verdict_icon} {idx}. {scenario_id} - {verdict} (Confidence: {confidence:.2f})", expanded=(verdict != 'PASS')):
+            tab1, tab2 = st.tabs(["Verifications", "Summary"])
+            
+            with tab1:
+                st.write(f"**Overall Verdict:** {verdict}")
+                st.write(f"**Confidence Score:** {confidence:.2f}")
+                st.write(f"**Summary:** {result.get('summary', '')}")
+                
+                # Verifications
+                verifications = result.get('verifications', [])
+                if verifications:
+                    st.write("---")
+                    st.write("**Detailed Verifications:**")
+                    for v in verifications:
+                        outcome = v.get('outcome', 'UNKNOWN')
+                        v_icon = "✅" if outcome == "PASS" else "❌" if outcome == "FAIL" else "❓" if outcome == "AMBIGUOUS" else "⚠️"
+                        v_conf = v.get('confidence', 0.0)
+                        
+                        st.write(f"{v_icon} **Expected:** {v.get('expected')}")
+                        st.write(f"   - **Actual:** {v.get('actual', 'N/A')}")
+                        st.write(f"   - **Outcome:** {outcome} (Confidence: {v_conf:.2f})")
+                        st.write(f"   - **Reasoning:** {v.get('reasoning', 'N/A')}")
+                        
+                        # Show proof snippets (like a manual tester would document)
+                        proof_snippets = v.get('proof_snippets', [])
+                        if proof_snippets:
+                            with st.expander("📸 Proof (Exact UI Text)", expanded=True):
+                                st.write("**What the tester saw on screen:**")
+                                for snippet in proof_snippets:
+                                    st.code(snippet, language=None)
+                        
+                        # Show evidence items
+                        evidence = v.get('evidence', [])
+                        if evidence:
+                            with st.expander("📎 Evidence Details", expanded=False):
+                                for e in evidence:
+                                    st.write(f"- {e}")
+                        
+                        if v.get('error'):
+                            st.error(f"   - **Error:** {v['error']}")
+                        
+                        st.write("---")
+            
+            with tab2:
+                # Link to execution report
+                exec_report = next((r for r in state.get('execution_reports', []) if r.get('scenario_id') == scenario_id), None)
+                if exec_report:
+                    st.write(f"**Execution Status:** {exec_report.get('execution_status', 'UNKNOWN')}")
+                    st.write(f"**Duration:** {exec_report.get('duration_ms', 0)}ms")
+                    
+                    # Show execution trace
+                    trace = exec_report.get('execution_trace', [])
+                    if trace:
+                        st.write("**Execution Trace:**")
+                        for t in trace:
+                            t_icon = '✅' if t.get('status') == 'SUCCESS' else '❌' if t.get('status') == 'FAILED' else '↷'
+                            st.write(f"{t_icon} Step {t.get('step')}: {t.get('description')}")
+                            if t.get('action') and t.get('action') != 'skip':
+                                st.write(f"   - Action: {t.get('action')} on {t.get('element', 'N/A')}")
+                            if t.get('error'):
+                                st.error(f"   - Error: {t['error']}")
+                    
+                    # Show screenshots
+                    screenshots = exec_report.get('screenshots', [])
+                    if screenshots:
+                        st.write(f"**Screenshots ({len(screenshots)}):**")
+                        for ss_path in screenshots:
+                            if os.path.exists(ss_path):
+                                st.image(ss_path, caption=os.path.basename(ss_path), use_container_width=True)
+                            else:
+                                st.write(f"- {ss_path} (not found)")
+                    else:
+                        st.info("No screenshots available")
+    
+    st.divider()
+    
+    # Select scenarios to generate code for
+    st.subheader("🎯 Select Scenarios for Code Generation")
+    st.info("Choose which scenarios to generate automation code for (typically passed tests)")
+    
+    scenario_results = results_analysis.get('scenarios', [])
+    
+    selected_for_codegen = []
+    for result in scenario_results:
+        scenario_id = result.get('scenario_id')
+        verdict = result.get('overall_verdict')
+        confidence = result.get('confidence_score', 0.0)
+        
+        # Find matching scenario to get name
+        matching_scenario = next((s for s in state.get('parsed_scenarios', []) if s.get('id') == scenario_id), {})
+        scenario_name = matching_scenario.get('scenario_name', scenario_id)
+        
+        # Pre-select only passed scenarios
+        default_checked = (verdict == 'PASS')
+        
+        if st.checkbox(
+            f"{verdict} (conf: {confidence:.2f}) - {scenario_name}",
+            key=f"codegen_{scenario_id}",
+            value=default_checked
+        ):
+            selected_for_codegen.append(scenario_id)
+    
+    col1, col2 = st.columns([1, 3])
+    with col1:
+        if st.button("▶ Generate Code", disabled=not selected_for_codegen, key="generate_code_btn"):
+            state['selected_for_codegen'] = selected_for_codegen
+            st.session_state.workflow_state["current_step"] = "code_generation"
             st.rerun()
     with col2:
-        if st.button("← Back to Review"):
-            st.session_state.workflow_state["current_step"] = "review"
+        if st.button("🔄 Re-run Tests", key="rerun_tests_btn"):
+            st.session_state.workflow_state["current_step"] = "test_execution"
             st.rerun()
 
 # -------------------------------
-# STEP 8: Generate Test Scripts
+# STEP 9: Code Generation
 # -------------------------------
-elif current_step == "generation":
-    st.header("⚙️ Step 8: Generating Test Scripts")
+elif current_step == "code_generation":
+    st.header("⚙️ Step 9: Generating Test Code")
     state = st.session_state.workflow_state
-
-    selected_ids = state.get('selected_scenario_ids', [])
-    selected_scenarios = [s for s in state.get('parsed_scenarios', []) if s.get('id', '') in selected_ids]
-
-    generator = SimpleGenerator()
+    
+    selected_ids = state.get('selected_for_codegen', [])
+    execution_reports = state.get('execution_reports', [])
+    selected_reports = [r for r in execution_reports if r.get('scenario_id') in selected_ids]
+    
+    st.info(f"Generating TypeScript code for {len(selected_reports)} scenarios...")
+    
+    code_generator = CodeGenerator()
     generated_tests = {}
     progress_bar = st.progress(0)
     status_text = st.empty()
-
-    for idx, scenario in enumerate(selected_scenarios):
-        status_text.text(f"📝 Generating test: {scenario.get('scenario_name', '')} ({idx+1}/{len(selected_scenarios)})")
-
-        test_result = generator.generate_test_script(
-            scenario=scenario,
-            seed_file_path=state.get('seed_file_path', ''),
+    
+    for idx, report in enumerate(selected_reports):
+        scenario_name = report.get('scenario_name', 'Unknown')
+        status_text.text(f"📝 Generating: {scenario_name} ({idx+1}/{len(selected_reports)})")
+        
+        result = code_generator.generate_from_execution_report(
+            execution_report=report,
             page_models=state.get('page_model', {}),
             page_model_files=state.get('page_model_files', {}),
             test_data_files=state.get('test_data_files', {}),
-            home_url=state.get('home_url', ''),
-            flow_file=state.get('navigation_flow_file', 'output/snapshots/navigation_flow.json')
+            home_url=state.get('application_url', '')
         )
-
-        file_path = test_result.get('filename', scenario.get('file_path', f"tests/test_{idx}.spec.ts"))
-        code = test_result.get('code', '')
-        generated_tests[file_path] = code
         
-        progress_bar.progress((idx+1)/len(selected_scenarios))
-
-    state['test_scripts'] = generated_tests
+        if result['status'] == 'SUCCESS':
+            generated_tests[result['filename']] = result['code']
+        
+        progress_bar.progress((idx + 1) / len(selected_reports))
     
-    status_text.text("✅ All tests generated successfully!")
+    state['test_scripts'] = generated_tests
+    status_text.text("✅ Code generation complete!")
+    
     st.session_state.workflow_state["current_step"] = "complete"
     st.rerun()
 
 # -------------------------------
-# STEP 9: Download Test Artifacts
+# STEP 10: Download
 # -------------------------------
 elif current_step == "complete":
-    st.header("📦 Step 9: Test Generation Complete")
+    st.header("📦 Step 10: Code Generation Complete")
     state = st.session_state.workflow_state
-    st.success("✅ Test generation complete!")
+    st.success("✅ Test code generation complete!")
 
     test_scripts = state.get('test_scripts', {})
+    
+    # Show execution summary
+    summary = state.get('execution_summary', {})
+    if summary:
+        st.subheader("📊 Test Execution Summary")
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Tests Executed", summary.get('total', 0))
+        with col2:
+            st.metric("✅ Passed", summary.get('passed', 0))
+        with col3:
+            st.metric("Generated Files", len(test_scripts))
+        st.divider()
+    
+    # Show generated code
+    st.subheader("📝 Generated Test Files")
     for fname, code in test_scripts.items():
         with st.expander(fname):
             st.code(code, language='typescript')
@@ -528,8 +761,8 @@ elif current_step == "complete":
     with col2:
         col2a, col2b = st.columns(2)
         with col2a:
-            if st.button("🔄 Generate More"):
-                st.session_state.current_step = 7
+            if st.button("🔄 Back to Results"):
+                st.session_state.workflow_state["current_step"] = "execution_results"
                 st.rerun()
         with col2b:
             if st.button("🏠 Start New"):

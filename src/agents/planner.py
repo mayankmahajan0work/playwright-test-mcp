@@ -108,7 +108,8 @@ CRITICAL RULES:
 6. Each test scenario should:
    - Start with the navigation steps listed above
    - Then interact ONLY with elements from the pages using their locator method names
-   - Include appropriate assertions using expect() on visible elements
+   - **Steps section**: ACTIONS ONLY (click, fill, select, navigate) - NO verification steps
+   - **Expected Results section**: EXACTLY ONE assertion/verification - the PRIMARY outcome to verify
 7. Create realistic test scenarios:
    - Positive: Fill all required fields and submit successfully
    - Negative: Missing required fields, invalid data, cancel actions
@@ -122,6 +123,11 @@ CRITICAL RULES:
    - Update scenario: Create → Update (minimal)
    - Delete scenario: Create → Delete
    - DON'T combine multiple unrelated operations in one scenario
+10. **CRITICAL - Expected Results Format:**
+    - Write EXACTLY ONE expected result per scenario
+    - Focus on the MAIN outcome (success message OR status change OR record creation - pick ONE)
+    - Be specific and verifiable (e.g., "Lead status should be 'New'" NOT "Lead should be created successfully and status should be New")
+    - If multiple things happen, choose the most important one to verify
 
 OUTPUT FORMAT (Markdown):
 
@@ -143,10 +149,9 @@ Brief description of what is being tested based on the user story and available 
 1. [Navigation step from NAVIGATION STEPS above]
 2. Fill "[exact field name from locators]" with <placeholder_name>
 3. Click "[exact button name from locators]"
-4. Verify "[exact element name from locators]" is visible
 
-**Expected Results:**
-- [Clear description of expected outcome]
+**Expected Result:**
+[ONE clear, specific, verifiable outcome - e.g., "Success message 'Lead was created' should be displayed" OR "Lead status should be 'New'" - pick the MOST IMPORTANT one]
 
 ---
 
@@ -157,8 +162,8 @@ Brief description of what is being tested based on the user story and available 
 1. [Navigation steps]
 2. [Interactions with available locators only]
 
-**Expected Results:**
-- [Expected outcome]
+**Expected Result:**
+[ONE specific verification - the primary outcome to check]
 
 ---
 
@@ -276,8 +281,8 @@ Revise the test plan according to the user's feedback. Keep the same markdown st
 **Steps:**
 1. [Steps incorporating user feedback]
 
-**Expected Results:**
-- [Expected outcomes]
+**Expected Result:**
+[ONE specific, verifiable outcome - the primary assertion]
 
 ---
 
@@ -288,6 +293,7 @@ CRITICAL REQUIREMENTS:
 4. Only use elements from the PAGE MODELS section
 5. Ensure file paths follow pattern: tests/suite-name/scenario-name.spec.ts
 6. Keep navigation steps consistent with discovered flow
+7. **EXACTLY ONE expected result per scenario** - focus on the main verification point
 
 Generate the COMPLETE revised test plan."""
 

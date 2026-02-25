@@ -1,167 +1,166 @@
-# Playwright Test Automation with LangGraph & Streamlit
 
-An AI-powered test automation framework that generates end-to-end Playwright tests from user stories using a multi-agent LangGraph workflow.
+
+# Playwright Test Automation with LangChain, Playwright & Streamlit
+
+An AI-powered test automation framework that generates end-to-end Playwright tests from user stories using a multi-agent workflow (see `workflow/`).
+
+An AI-powered test automation framework that generates end-to-end Playwright tests from user stories using a multi-agent workflow powered by LangChain, OpenAI, and Playwright.
+
+
 
 ## 🎯 Overview
 
-This project uses a **5-agent architecture** to automatically:
+This project uses a **multi-agent architecture** to:
 1. **Explore** your web application
 2. **Model** UI pages as reusable page objects
 3. **Plan** test scenarios from user stories
 4. **Generate** test data
-5. **Create** executable Playwright test scripts
+5. **Execute** test scenarios and capture evidence
+6. **Verify** results and generate verdicts
+7. **Create** executable Playwright test scripts
+
+
 
 ## 🏗️ Architecture
 
-### Agent Workflow
+### Agent Workflow (workflow/agents)
 
-```
-User Story → Explorer → Page Modeler → Planner → Test Data Generator → Generator → Playwright Tests
+```mermaid
+graph TD
+    A[User Story] --> B[Explorer]
+    B --> C[Page Modeler]
+    C --> D[Planner]
+    D --> E[Test Data Generator]
+    E --> F[Test Executor]
+    F --> G[Results Generator]
+    G --> H[Code Generator]
+    H --> I[Playwright Test Scripts]
 ```
 
 ### Agents
 
-1. **Explorer Agent** (`workflow_3/agents/explorer.py`)
-   - Navigates the application using Playwright MCP
-   - Discovers pages, UI elements, and navigation flows
-   - Captures page snapshots and element locators
-   - Outputs: `output/snapshots/`, `output/locators/`
+1. **Explorer Agent** (`workflow/agents/explorer.py`)
+   - Discovers navigation steps, page structure, and UI elements
+   - Outputs: Snapshots, locators
 
-2. **Page Modeler Agent** (`workflow_3/agents/page_modeler.py`)
-   - Converts raw exploration data into structured page models
-   - Groups locators into logical categories (selectors, actions, inputs, assertions)
-   - Generates TypeScript Page Object files
-   - Outputs: `output/pages/`
+2. **Page Modeler Agent** (`workflow/agents/page_modeler.py`)
+   - Converts explorer output into logical UI page models
+   - Groups locators into selectors, actions, inputs, assertions
+   - Outputs: Page object files
 
-3. **Planner Agent** (`workflow_3/agents/planner.py`)
-   - Parses user stories into actionable test scenarios
-   - Creates structured test plans with steps and assertions
-   - Maps actions to discovered page elements
-   - Outputs: Parsed test scenarios with page references
+3. **Planner Agent** (`workflow/agents/planner.py`)
+   - Reads navigation flow and page models
+   - Generates structured test plan markdown from user stories
+   - Outputs: Parsed test scenarios
 
-4. **Test Data Generator** (`workflow_3/agents/test_data_generator.py`)
-   - Generates scenario-specific test data
-   - Creates strongly-typed TypeScript data files
-   - Supports data-driven testing patterns
-   - Outputs: `output/test_data/`
+4. **Test Data Generator Agent** (`workflow/agents/test_data_generator.py`)
+   - Generates scenario-specific, strongly-typed test data
+   - Outputs: Test data files
 
-5. **Generator Agent** (`workflow_3/agents/generator.py`)
-   - Combines page models, test plans, and test data
-   - Generates complete Playwright test scripts
-   - Applies best practices (async/await, proper waits, error handling)
-   - Outputs: Ready-to-run `.spec.ts` files
+5. **Test Executor Agent** (`workflow/agents/test_executor.py`)
+   - Executes test scenarios via Playwright MCP
+   - Captures execution evidence (snapshots, screenshots, DOM states)
+   - Outputs: Execution reports
+
+6. **Results Generator Agent** (`workflow/agents/results_generator.py`)
+   - Analyzes execution evidence against expected results
+   - Produces pass/fail verdicts with reasoning and confidence scores
+   - Outputs: Verification results
+
+7. **Code Generator Agent** (`workflow/agents/code_generator.py`)
+   - Generates Playwright test scripts (TypeScript) from execution reports
+   - Outputs: `.spec.ts` files
+
+
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-- **Python 3.10+**
+- **Python 3.11+**
 - **Node.js 18+** (for Playwright)
-- **uv** (Python package manager)
 - **Playwright** (installed via npm)
 - **OpenAI API Key**
 
+#### (Optional) Bypass Authentication with save-auth.js
+
+If your application requires login, you can use the provided `save-auth.js` script to generate a Playwright authentication state file (`auth_state.json`).
+
+**Steps:**
+1. Run the script:
+   ```bash
+   node save-auth.js
+   ```
+2. Follow the prompts to log in to your application in the browser window that opens.
+3. After successful login, the script will save your session cookies and tokens to `auth_state.json` in the project root.
+
+This file will be used by Playwright and the agents to bypass the login step during test execution.
+
 ### Installation
 
-1. **Clone the repository**
-   ```bash
-   git clone <your-repo-url>
-   cd playwright_test_mcp
-   ```
+```bash
+git clone <your-repo-url>
+cd playwright_test_mcp
+pip install -r requirements.txt
+npm install
+npx playwright install chromium
+```
 
-2. **Install Python dependencies**
-   ```bash
-   uv sync
-   # or
-   uv pip install -e .
-   ```
-
-3. **Install Playwright**
-   ```bash
-   npm install
-   npx playwright install chromium
-   ```
-
-4. **Configure environment variables**
-   
-   Create a `.env` file in the project root:
-   ```env
-   OPENAI_API_KEY=your_openai_api_key_here
-   ```
+Create a `.env` file in the project root:
+```
+OPENAI_API_KEY=your_openai_api_key_here
+```
 
 ### Running the Application
 
-Start the Streamlit UI:
 ```bash
-streamlit run streamlit_app_3.py
+streamlit run main.py
 ```
+The app will open in your browser at `http://localhost:8501`.
 
-The app will open in your browser at `http://localhost:8501`
 
-## 📖 Usage
 
-### Basic Workflow
+## 📖 Functionality
 
-1. **Enter User Story**
-   - Describe the test scenario in plain language
-   - Example: *"As a user, I want to search for a product and add it to cart"*
+- **Input**: User story and app URL
+- **Exploration**: Automated UI exploration and snapshotting
+- **Modeling**: Page object model generation
+- **Planning**: Test scenario planning from user stories
+- **Test Data**: Scenario-specific data generation
+- **Execution**: Automated test execution and evidence capture
+- **Results**: Intelligent verification and verdicts
+- **Code Generation**: Playwright test script generation
 
-2. **Provide Application URL**
-   - Enter the starting URL of your application
-   - Example: `https://demo.playwright.dev/todomvc`
 
-3. **Configure Options** (Optional)
-   - Seed file path for authentication setup
-   - Force regenerate existing page models
-   - Upload custom page models or test data
-
-4. **Click "Explore App"**
-   - Explorer agent navigates and discovers pages
-   - Page Modeler generates page objects automatically
-
-5. **Review Generated Plan**
-   - View parsed test scenarios
-   - See page references and test steps
-
-6. **Select Scenarios**
-   - Choose which scenarios to generate tests for
-   - Or select all scenarios at once
-
-7. **Generate Tests**
-   - Generator creates Playwright test scripts
-   - Download tests as a ZIP file
-
-8. **Run Tests**
-   ```bash
-   npx playwright test tests/your-test.spec.ts
-   ```
 
 ## 📁 Project Structure
 
 ```
 playwright_test_mcp/
-├── streamlit_app_3.py          # Main Streamlit UI
-├── workflow_3/                 # Agent workflow
+├── main.py
+├── workflow/
 │   ├── agents/
-│   │   ├── explorer.py         # UI exploration
-│   │   ├── page_modeler.py     # Page object generation
-│   │   ├── planner.py          # Test planning
+│   │   ├── explorer.py
+│   │   ├── page_modeler.py
+│   │   ├── planner.py
 │   │   ├── test_data_generator.py
-│   │   └── generator.py        # Test code generation
-│   ├── state.py                # Workflow state management
-│   └── utils/                  # Utility functions
-├── tools/                      # MCP Playwright client
-│   ├── mcp_playwright_test_client.py
-│   └── snapshot_converter.py
-├── output/                     # Generated artifacts
-│   ├── snapshots/              # Page snapshots
-│   ├── locators/               # Element locators
-│   ├── pages/                  # Page objects (TS)
-│   └── test_data/              # Test data (TS)
-├── tests/                      # Generated test files
-├── playwright.config.ts        # Playwright configuration
-├── pyproject.toml              # Python dependencies
-└── package.json                # Node.js dependencies
+│   │   ├── test_executor.py
+│   │   ├── results_generator.py
+│   │   └── code_generator.py
+│   ├── state.py
+│   └── utils/
+├── output/
+│   ├── snapshots/
+│   ├── locators/
+│   ├── pages/
+│   ├── test_data/
+│   ├── execution/
+│   ├── results/
+│   └── test_plans/
+├── tests/
+├── requirements.txt
+├── package.json
+└── playwright.config.ts
 ```
 
 ## 🔧 Configuration
@@ -175,15 +174,7 @@ Edit `playwright.config.ts` to customize:
 - Timeout settings
 - Screenshot/video capture
 
-### Agent Configuration
 
-Agents can be configured in `streamlit_app_3.py`:
-```python
-# Model selection
-explorer = SimpleExplorer(model="gpt-4o-mini", temperature=0.7)
-modeler = PageModeler(model="gpt-4o-mini", temperature=0.3)
-planner = SimplePlanner(model="gpt-4o-mini", temperature=0.3)
-```
 
 ### Environment Variables
 
@@ -217,6 +208,8 @@ As a user, I want to:
 5. Verify success message appears
 ```
 
+
+
 ## 📊 Output Artifacts
 
 ### Generated Files
@@ -225,6 +218,9 @@ As a user, I want to:
 - **Locators** (`output/locators/*.json`) - Element locators in JSON format
 - **Page Objects** (`output/pages/*.ts`) - TypeScript page object classes
 - **Test Data** (`output/test_data/*.ts`) - Structured test data files
+- **Execution Reports** (`output/execution/`) - Test execution evidence
+- **Results** (`output/results/`) - Verification verdicts
+- **Test Plans** (`output/test_plans/*.md`) - Markdown test plans
 - **Test Scripts** (`tests/*.spec.ts`) - Executable Playwright tests
 
 ### Example Page Object
@@ -255,6 +251,8 @@ export class LoginPage {
 }
 ```
 
+
+
 ## 🛠️ Troubleshooting
 
 ### Common Issues
@@ -276,6 +274,8 @@ export class LoginPage {
    - Check if application structure changed
    - Regenerate page models with "Force regenerate" option
 
+
+
 ## 🤝 Contributing
 
 Contributions welcome! Please:
@@ -284,17 +284,23 @@ Contributions welcome! Please:
 3. Make your changes
 4. Submit a pull request
 
+
+
 ## 📝 License
 
 [Add your license here]
 
+
+
 ## 🙏 Acknowledgments
 
-- Built with [LangChain](https://www.langchain.com/) and [LangGraph](https://www.langchain.com/langgraph)
+- Built with [LangChain](https://www.langchain.com/)
 - Uses [Playwright](https://playwright.dev/) for browser automation
 - UI powered by [Streamlit](https://streamlit.io/)
 - MCP (Model Context Protocol) for browser control
 
 ---
+
+
 
 **Need help?** Open an issue or check the documentation in `tools.md`

@@ -1,18 +1,8 @@
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
 dist/
 downloads/
 eggs/
 .eggs/
 lib/
-lib64/
 parts/
 sdist/
 var/
@@ -34,16 +24,137 @@ ENV/
 node_modules/
 /test-results/
 /playwright-report/
-/blob-report/
-/playwright/.cache/
-/playwright/.auth/
+output/
+execution/
+playwright-report/
+test-results/
+*.log
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
+.github/chatmodes
+.DS_Store
+Thumbs.db
+*.bak
+.env
+.env.*
+.env.local
+.env.*.local
+workflow_1/
+*.tmp
+*.temp
+.cache/
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Other Workflows (not included in this repo)
+/workflow_1/
+/workflow_2/
+tools.md
+user_stories/
+
+# Temporary Files
+*.tmp
+
+# === Python & Node build/cache ===
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.temp
+
+# Python
+__pycache__/
+# === Output, reports, and generated files ===
+output/
+execution/
+playwright-report/
+*.py[cod]
+*$py.class
+*.tmp
+*.temp
+.cache/
+*.so
+# === Editor/IDE ===
+.vscode/
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+# === Secrets & credentials ===
+.env
+.env.*
+auth_state.json
+parts/
+# === Legacy/old/experimental code ===
+workflow/
+workflow_1/
+tools/
+sdist/
+# === Misc ===
+*.bak
+MANIFEST
+downloads/
+dist/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+github/chatmodes
+npm-debug.log*
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv/
+
+# Playwright/Node
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+playwright/.auth/
 auth_state.json
 
-# Test Execution & Output
-execution/
+# Output & Artifacts
 output/
+execution/
+playwright-report/
+test-results/
+*.log
 
-# IDE
+# IDE/Editor
 .vscode/
 .idea/
 *.swp
@@ -60,25 +171,23 @@ Thumbs.db
 
 # Environment Variables
 .env
+.env.*
 .env.local
 .env.*.local
 
-# Logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# Other Workflows (not included in this repo)
-/workflow_1/
-/workflow_2/
+# Other Workflows (not included in git)
+workflow_1/
+workflow_3/
 workflow copy/
-streamlit_app_1.py
-streamlit_app_2.py
+streamlit_app_3.py
 tools.md
+tools/
+
+# User stories (if not needed in git)
 user_stories/
 
 # Temporary Files
 *.tmp
 *.temp
+.cache/
 .cache/
