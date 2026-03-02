@@ -1,5 +1,4 @@
-"""
-Page Modeler Agent
+"""Page Modeler Agent Node
 
 Responsibilities:
 - Convert Explorer output into logical UI page models
@@ -10,15 +9,17 @@ Responsibilities:
 
 import os
 import json
-from typing import Dict, List
+import re
+from typing import Dict, List, Any
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 from dotenv import load_dotenv
+from src.core.workflow_state import WorkflowState
 
 load_dotenv()
 
 
-class PageModeler:
+class _PageModelerHelper:
     def __init__(
         self,
         model: str = "gpt-4o-mini",
@@ -348,3 +349,95 @@ class PageModeler:
             result = '_' + result
         
         return result
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def page_modeler_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Page Modeler node: Builds page object models from discovered pages.
+    
+    Reads from state:
+    - flow_file
+    - discovered_pages
+    
+    Writes to state:
+    - page_model
+    - page_model_files
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("🧩 PAGE MODELER NODE - Building Page Object Models")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+        flow_file = state.get('flow_file', '')
+        discovered_pages = state.get('discovered_pages', [])
+        
+        # Validate inputs
+        if not flow_file or not discovered_pages:
+            return {
+                **state,
+                "warnings": state.get("warnings", []) + ["No pages to model"],
+                "page_model": {},
+                "page_model_files": {},
+                "current_step": "planning"
+            }
+        
+        # Load navigation flow to find snapshots
+        print(f"Loading flow file: {flow_file}")
+        with open(flow_file, 'r') as f:
+            flow_data = json.load(f)
+        
+        print(f"Found {len(flow_data.get('pages', []))} pages in flow data")
+        
+        page_model = {}
+        page_model_files = {}
+        
+        modeler = _PageModelerHelper()
+        
+        # Build model for each discovered page
+        for page_info in flow_data.get('pages', []):
+            snapshot_file = page_info.get('snapshot_file', '')
+            locators_file = page_info.get('locators_file', '')
+            page_name = page_info.get('page_name', 'UnknownPage')
+            
+            if snapshot_file and locators_file and os.path.exists(snapshot_file) and os.path.exists(locators_file):
+                print(f"Building page model for: {page_name}")
+                result = modeler.build_page_model(
+                    final_snapshot_file=snapshot_file,
+                    final_locators_file=locators_file,
+                    page_name=page_name
+                )
+                page_model.update(result.get('page_model', {}))
+                page_model_files.update(result.get('page_model_files', {}))
+                print(f"✓ Completed page model for: {page_name}")
+            else:
+                print(f"⚠ Skipping {page_name}: missing files or files don't exist")
+                print(f"  Snapshot: {snapshot_file} (exists: {os.path.exists(snapshot_file) if snapshot_file else False})")
+                print(f"  Locators: {locators_file} (exists: {os.path.exists(locators_file) if locators_file else False})")
+        
+        print(f"\n✅ Page modeling complete: {len(page_model)} models built\n")
+        
+        return {
+            **state,
+            "page_model": page_model,
+            "page_model_files": page_model_files,
+            "current_step": "planning",
+            "errors": state.get("errors", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Page Modeler node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Page Modeler failed: {str(e)}"],
+            "current_step": "page_modeling_failed"
+        }

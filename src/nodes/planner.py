@@ -1,18 +1,20 @@
-"""
-Simple Planner Agent - Generates Test Plan
+"""Simple Planner Agent Node - Generates Test Plan
 """
 
 import os
 import json
-from typing import Dict
+import re
+from typing import Dict, List, Any
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 from dotenv import load_dotenv
+from src.core.workflow_state import WorkflowState
+from src.utils.streamlit_utils import _parse_scenarios_from_markdown
 
 load_dotenv()
 
 
-class SimplePlanner:
+class _SimplePlannerHelper:
     """
     Planner agent:
     - Reads navigation flow from Explorer
@@ -68,10 +70,19 @@ class SimplePlanner:
                 locators_list = []
                 
                 # Extract all locators from the page model
-                for method_name, method_info in model.get("locators", {}).items():
-                    element_type = method_info.get("element_type", "element")
-                    name = method_info.get("name", method_name)
-                    locators_list.append(f"  - {element_type}: \"{name}\" → {method_name}()")
+                locators = model.get("locators", [])
+                
+                # Handle both list and dict formats
+                if isinstance(locators, list):
+                    for locator_info in locators:
+                        element_type = locator_info.get("element_type", "element")
+                        name = locator_info.get("name", "unnamed")
+                        locators_list.append(f"  - {element_type}: \"{name}\"")
+                elif isinstance(locators, dict):
+                    for method_name, method_info in locators.items():
+                        element_type = method_info.get("element_type", "element")
+                        name = method_info.get("name", method_name)
+                        locators_list.append(f"  - {element_type}: \"{name}\" → {method_name}()")
                 
                 page_info = f"""
 Page: {page_class}
@@ -234,12 +245,21 @@ Generate at least 4-5 diverse scenarios covering positive, negative, and edge ca
         # Build page model context
         page_model_text = "NO PAGE MODEL AVAILABLE"
         if page_model:
-            page_model_text = "\n\n".join([
-                f"### Page: {page_name}\nAvailable Elements:\n" +
-                "\n".join([f"- {loc['name']} ({loc['element_type']})" 
-                          for loc in model.get('locators', {}).values()])
-                for page_name, model in page_model.items()
-            ])
+            page_parts = []
+            for page_name, model in page_model.items():
+                locators = model.get('locators', [])
+                
+                # Handle both list and dict formats
+                if isinstance(locators, list):
+                    elements_text = "\n".join([f"- {loc['name']} ({loc['element_type']})" for loc in locators])
+                elif isinstance(locators, dict):
+                    elements_text = "\n".join([f"- {loc['name']} ({loc['element_type']})" for loc in locators.values()])
+                else:
+                    elements_text = "No elements"
+                
+                page_parts.append(f"### Page: {page_name}\nAvailable Elements:\n{elements_text}")
+            
+            page_model_text = "\n\n".join(page_parts)
 
         prompt = f"""You are revising a test plan based on user feedback.
 
@@ -324,4 +344,85 @@ Generate the COMPLETE revised test plan."""
         except Exception as e:
             print(f"\n❌ Revision error: {e}")
             return {"error": str(e)}
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def planner_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Planner node: Generates test plan from user story and page models.
+    
+    Reads from state:
+    - user_story
+    - application_url
+    - seed_file_path
+    - flow_file
+    - page_model
+    
+    Writes to state:
+    - test_plan_markdown
+    - parsed_scenarios
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("🧠 PLANNER NODE - Generating Test Plan")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+        user_story = state.get('user_story', '')
+        application_url = state.get('application_url', '')
+        seed_file_path = state.get('seed_file_path', 'tests/seed.spec.ts')
+        flow_file = state.get('flow_file', '')
+        page_model = state.get('page_model', {})
+        
+        # Validate inputs
+        if not user_story:
+            return {
+                **state,
+                "errors": state.get("errors", []) + ["Missing user_story"],
+                "current_step": "planning_failed"
+            }
+        
+        # Initialize and run planner
+        planner = _SimplePlannerHelper()
+        result = planner.generate_test_plan(
+            user_story=user_story,
+            home_url=application_url,
+            seed_file_path=seed_file_path,
+            flow_file=flow_file,
+            page_model=page_model if page_model else {}
+        )
+        
+        # Parse scenarios from markdown
+        markdown = result.get('markdown', '')
+        parsed_scenarios = _parse_scenarios_from_markdown(markdown)
+        
+        print(f"\n📊 Planner output:")
+        print(f"  - markdown length: {len(markdown)} chars")
+        print(f"  - parsed_scenarios type: {type(parsed_scenarios)}")
+        print(f"  - parsed_scenarios count: {len(parsed_scenarios)}")
+        print(f"  - parsed_scenarios: {parsed_scenarios}")
+        
+        return {
+            **state,
+            "test_plan_markdown": markdown,
+            "parsed_scenarios": parsed_scenarios,
+            "current_step": "test_data_generation",
+            "errors": state.get("errors", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Planner node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Planner failed: {str(e)}"],
+            "current_step": "planning_failed"
+        }
 

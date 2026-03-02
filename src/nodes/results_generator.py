@@ -1,22 +1,22 @@
-"""
-Results Generator Agent - Intelligent Test Verification
+"""Results Generator Agent Node - Intelligent Test Verification
 Analyzes execution evidence against expected results to produce accurate pass/fail verdicts.
 """
 
 import os
 import json
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
+from src.core.workflow_state import WorkflowState
 
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
-class ResultsGenerator:
+class _ResultsGeneratorHelper:
     """
     Analyzes test execution evidence and compares against expected results.
     
@@ -386,3 +386,64 @@ Return ONLY valid JSON, no markdown formatting."""
         batch_results["summary_file"] = batch_summary_path
         
         return batch_results
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def results_generator_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Results Generator node: Analyzes execution results against expectations.
+    
+    Reads from state:
+    - execution_reports
+    - parsed_scenarios
+    
+    Writes to state:
+    - results_summary
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("📊 RESULTS GENERATOR NODE - Analyzing Test Results")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+        execution_reports = state.get('execution_reports', [])
+        parsed_scenarios = state.get('parsed_scenarios', [])
+        
+        # Validate inputs
+        if not execution_reports:
+            return {
+                **state,
+                "warnings": state.get("warnings", []) + ["No execution reports to analyze"],
+                "results_summary": {},
+                "current_step": "code_generation"
+            }
+        
+        # Initialize and run results generator
+        generator = _ResultsGeneratorHelper()
+        results_summary = generator.generate_batch_results(
+            execution_reports=execution_reports,
+            parsed_scenarios=parsed_scenarios
+        )
+        
+        return {
+            **state,
+            "results_summary": results_summary,
+            "current_step": "code_generation",
+            "errors": state.get("errors", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Results Generator node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Results Generator failed: {str(e)}"],
+            "current_step": "results_analysis_failed"
+        }

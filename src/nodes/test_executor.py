@@ -1,20 +1,25 @@
+"""Test Executor Agent Node
+Execute planner-created test scenarios via Playwright MCP.
+"""
+
 import os
 import json
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 
 from src.utils.mcp_playwright_test_client import MCPSession
 from src.utils.snapshot_converter import parse_snapshot
+from src.core.workflow_state import WorkflowState
 
 from dotenv import load_dotenv
 
 load_dotenv()
 
 
-class TestExecutor:
+class _TestExecutorHelper:
     """
     Execute planner-created test scenarios via Playwright MCP.
     
@@ -240,10 +245,11 @@ class TestExecutor:
             print(f"Scenario {idx}/{len(scenarios)}: {scenario.get('scenario_name', 'Unknown')}")
             print(f"{'='*60}")
 
+
             # Extract test data for this specific scenario
             scenario_id = scenario.get("id", "unknown")
-            scenario_test_data = {}
             scenario_name = scenario.get('scenario_name', '').lower()
+            scenario_test_data = {}
             data_block = 'valid'
             if 'negative' in scenario_name or 'invalid' in scenario_name:
                 data_block = 'invalid'
@@ -251,9 +257,16 @@ class TestExecutor:
                 data_block = 'edge'
 
             if test_data and isinstance(test_data, dict):
-                # If test_data has scenario IDs as keys, get this scenario's data
+                # Try scenario ID first
                 if scenario_id in test_data:
                     scenario_data = test_data[scenario_id]
+                # Try scenario name as key (for more robust matching)
+                elif scenario_name in test_data:
+                    scenario_data = test_data[scenario_name]
+                else:
+                    scenario_data = None
+
+                if scenario_data:
                     # Extract correct data block if structured, otherwise use as-is
                     if isinstance(scenario_data, dict) and data_block in scenario_data:
                         scenario_test_data = scenario_data.get(data_block, {}).get('data', {})
@@ -265,7 +278,10 @@ class TestExecutor:
                 elif any(key in test_data for key in ['firstName', 'lastName', 'first_name', 'last_name']):
                     scenario_test_data = test_data
 
-            print(f"  Test data for {scenario_id} (block: {data_block}): {scenario_test_data}")
+            if not scenario_test_data:
+                print(f"  ⚠️ No test data found for scenario {scenario_id} ({scenario_name}) - using empty dict.")
+            else:
+                print(f"  Test data for {scenario_id} (block: {data_block}): {scenario_test_data}")
 
             report = self.execute_scenario(
                 scenario=scenario,
@@ -420,39 +436,38 @@ class TestExecutor:
             placeholder = self._extract_placeholder(step_description)
             target = self._extract_element_name(step_description)
             print(f"    Fill heuristic: target='{target}', placeholder='{placeholder}'")
-            
+
             # Get value from test_data, handling both structure and naming conventions
             value = ""
+            attempted_keys = []
             if placeholder and test_data:
                 # Try direct lookup
                 if placeholder in test_data:
                     value = test_data[placeholder]
+                    attempted_keys.append(placeholder)
                 else:
-                    # Try various naming conversions
-                    # 1. Simple camelCase: first_name -> firstName
-                    simple_camel = ''.join(word.capitalize() if i > 0 else word 
-                                          for i, word in enumerate(placeholder.split('_')))
-                    
-                    # 2. Remove special chars and spaces: billing_zip -> billingZip, billingZippostalCode
-                    # Search for keys that contain all the words from placeholder
-                    placeholder_words = placeholder.lower().replace('_', ' ').split()
-                    
-                    # Try simple camelCase first
-                    if simple_camel in test_data:
-                        value = test_data[simple_camel]
-                    else:
-                        # Try fuzzy match: find key that contains all words
-                        for key in test_data:
-                            key_lower = key.lower()
-                            if all(word in key_lower for word in placeholder_words):
-                                value = test_data[key]
-                                print(f"    → Matched placeholder '{placeholder}' to key '{key}'")
-                                break
-                    
-                    if not value:
-                        print(f"    ⚠ Placeholder '{placeholder}' (or '{simple_camel}') not found in test_data")
-                        print(f"    Available keys: {list(test_data.keys())}")
-            
+                    # Try camelCase: first_name -> firstName
+                    camel = ''.join(word.capitalize() if i > 0 else word for i, word in enumerate(placeholder.split('_')))
+                    if camel in test_data:
+                        value = test_data[camel]
+                        attempted_keys.append(camel)
+                    # Try snake_case: firstName -> first_name
+                    snake = ''.join(['_' + c.lower() if c.isupper() else c for c in placeholder]).lstrip('_')
+                    if snake in test_data:
+                        value = test_data[snake]
+                        attempted_keys.append(snake)
+                    # Try fuzzy substring match
+                    for key in test_data:
+                        key_lower = key.lower()
+                        if placeholder.lower() in key_lower or camel.lower() in key_lower or snake.lower() in key_lower:
+                            value = test_data[key]
+                            attempted_keys.append(key)
+                            print(f"    → Fuzzy matched placeholder '{placeholder}' to key '{key}'")
+                            break
+                if not value:
+                    print(f"    ⚠ Could not resolve value for placeholder '{placeholder}'. Attempted: {attempted_keys}")
+                    print(f"    Available keys: {list(test_data.keys())}")
+
             element_name = self._find_matching_element(target, locators_data)
             if element_name:
                 print(f"    → Matched field: '{element_name}' = '{value}'")
@@ -718,3 +733,83 @@ Return ONLY a single JSON object with these keys:
             decision = {"action": "skip", "reason": f"parse_error: {e}"}
 
         return decision
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def test_executor_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Test Executor node: Executes test scenarios and collects logs.
+    
+    Reads from state:
+    - parsed_scenarios
+    - page_model
+    - test_data_files
+    - seed_file_path
+    - application_url
+    
+    Writes to state:
+    - execution_reports
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("🧪 TEST EXECUTOR NODE - Running Test Scenarios")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+
+        parsed_scenarios = state.get('parsed_scenarios', [])
+        page_model = state.get('page_model', {})
+        test_data_files = state.get('test_data_files', {})
+        seed_file_path = state.get('seed_file_path', 'tests/seed.spec.ts')
+        application_url = state.get('application_url', '')
+
+        # Use selected scenario indices from session if present
+        import streamlit as st
+        selected_indices = getattr(st.session_state, 'selected_scenario_indices', None)
+        if selected_indices is not None and isinstance(selected_indices, list) and selected_indices:
+            scenarios_to_run = [parsed_scenarios[i] for i in selected_indices if i < len(parsed_scenarios)]
+        else:
+            scenarios_to_run = parsed_scenarios
+
+        # Validate inputs
+        if not scenarios_to_run:
+            return {
+                **state,
+                "warnings": state.get("warnings", []) + ["No scenarios to execute"],
+                "execution_reports": [],
+                "current_step": "results_analysis"
+            }
+
+        # Initialize and run test executor
+        executor = _TestExecutorHelper()
+        execution_reports = executor.execute_multiple_scenarios(
+            scenarios=scenarios_to_run,
+            seed_file_path=seed_file_path,
+            home_url=application_url,
+            flow_file=state.get('flow_file'),
+            test_data=test_data_files
+        )
+
+        # Update state with results
+        return {
+            **state,
+            "execution_reports": execution_reports,
+            "current_step": "results_analysis",
+            "warnings": state.get("warnings", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Test Executor node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Test Executor failed: {str(e)}"],
+            "current_step": "test_execution_failed"
+        }

@@ -1,6 +1,6 @@
 """
-GENERIC SIMPLE EXPLORER
-Fully application-agnostic UI discovery agent.
+GENERIC SIMPLE EXPLORER NODE
+Fully application-agnostic UI discovery agent as a LangGraph node.
 
 - Uses planner_setup_page
 - Handles LLM formatting variations
@@ -13,17 +13,33 @@ import os
 import json
 import time
 import hashlib
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Any
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
 from src.utils.mcp_playwright_test_client import MCPSession
 from src.utils.snapshot_converter import parse_snapshot
+from src.core.workflow_state import WorkflowState
 
 load_dotenv()
 
 
-class SimpleExplorer:
+class _SimpleExplorerHelper:
+    def _generate_page_name(self, page_summary: str, page_url: str, page_type: str, entity: str) -> str:
+        """Generate a semantic page name from summary, URL, type, and entity"""
+        # Prefer entity and page type
+        if entity and page_type:
+            base = f"{entity.capitalize()}{page_type.capitalize()}Page"
+        else:
+            base = "GenericPage"
+        # Add context from summary or URL
+        if page_summary:
+            summary = page_summary.split('|')[0].strip().replace(' ', '').replace('-', '').replace(':', '')
+            base = f"{summary}{page_type.capitalize()}Page"
+        elif page_url:
+            url_part = page_url.split('/')[-1].split('?')[0].replace('-', '').replace('_', '').capitalize()
+            base = f"{url_part}{page_type.capitalize()}Page"
+        return base
 
     def __init__(self, model: str = "gpt-4o-mini", temperature: float = 0.3):
         self.llm = ChatOpenAI(model=model, temperature=temperature)
@@ -55,6 +71,7 @@ class SimpleExplorer:
 
         navigation_history = []
         visited_pages = set()
+        pages_data = []  # Store actual page information
         recent_actions = []  # Track last N actions to detect loops
         target_entity = self._extract_target_entity(user_story)
         
@@ -97,15 +114,25 @@ class SimpleExplorer:
 
                 # Page context
                 page_summary = self._get_page_summary(snapshot_text)
+
+                page_url = ""
+                for line in snapshot_text.split('\n')[:30]:
+                    if 'page url:' in line.lower():
+                        page_url = line.split(':', 1)[1].strip()
+                        break
+
+                # Classify page type
                 page_type = self._classify_page(snapshot_text)
-                print(f"📍 {page_summary} | Type: {page_type}")
-                
+                # Generate semantic page name
+                semantic_page_name = self._generate_page_name(page_summary, page_url, page_type, target_entity)
+                print(f"📍 {page_summary} | Type: {page_type} | Name: {semantic_page_name}")
+
                 # Page fingerprint (loop prevention)
                 page_hash = hashlib.md5(snapshot_text.encode()).hexdigest()
                 visited_pages.add(page_hash)
 
                 # Save snapshot
-                snapshot_file = f"{self.snapshots_dir}/step_{step}.md"
+                snapshot_file = f"{self.snapshots_dir}/{semantic_page_name}.md"
                 with open(snapshot_file, "w") as f:
                     f.write(snapshot_text)
 
@@ -129,9 +156,18 @@ class SimpleExplorer:
                     break
 
                 # Save locators
-                locators_file = f"{self.locators_dir}/step_{step}.json"
+                locators_file = f"{self.locators_dir}/{semantic_page_name}.json"
                 with open(locators_file, "w") as f:
                     json.dump(locators_data, f, indent=2)
+                
+                # Store page data for page modeler (after files are created)
+                pages_data.append({
+                    "page_name": semantic_page_name,
+                    "snapshot_file": snapshot_file,
+                    "locators_file": locators_file,
+                    "page_type": page_type,
+                    "page_summary": page_summary
+                })
 
                 # ---------------------------
                 # LLM decision
@@ -193,9 +229,11 @@ class SimpleExplorer:
         # Save navigation flow to file
         flow_file = "output/snapshots/navigation_flow.json"
         os.makedirs(os.path.dirname(flow_file), exist_ok=True)
+        
         with open(flow_file, "w") as f:
             json.dump({
                 "navigation_steps": navigation_history,
+                "pages": pages_data,
                 "pages_discovered": len(visited_pages)
             }, f, indent=2)
 
@@ -207,6 +245,7 @@ class SimpleExplorer:
 
         return {
             "navigation_steps": navigation_history,
+            "discovered_pages": pages_data,
             "pages_discovered": len(visited_pages),
             "flow_file": flow_file
         }
@@ -421,3 +460,71 @@ Return ONE of:
                 if item.get("type") == "text"
             )
         return str(result)
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def explorer_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Explorer node: Discovers UI pages and navigation flow.
+    
+    Reads from state:
+    - user_story
+    - application_url
+    - seed_file_path
+    
+    Writes to state:
+    - navigation_steps
+    - flow_file
+    - discovered_pages
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("🔍 EXPLORER NODE - Discovering Application Structure")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+        user_story = state.get('user_story', '')
+        application_url = state.get('application_url', '')
+        seed_file_path = state.get('seed_file_path', 'tests/seed.spec.ts')
+        
+        # Validate inputs
+        if not user_story or not application_url:
+            return {
+                **state,
+                "errors": state.get("errors", []) + ["Missing user_story or application_url"],
+                "current_step": "explorer_failed"
+            }
+        
+        # Initialize and run explorer
+        explorer = _SimpleExplorerHelper()
+        result = explorer.explore_application(
+            user_story=user_story,
+            seed_file_path=seed_file_path,
+            home_url=application_url
+        )
+        
+        # Update state with results
+        return {
+            **state,
+            "navigation_steps": result.get('navigation_steps', []),
+            "flow_file": result.get('flow_file', ''),
+            "discovered_pages": result.get('discovered_pages', []),
+            "current_step": "page_modeling",
+            "errors": state.get("errors", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Explorer node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Explorer failed: {str(e)}"],
+            "current_step": "explorer_failed"
+        }

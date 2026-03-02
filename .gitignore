@@ -21,10 +21,12 @@ ENV/
 .venv/
 
 # Playwright
+.github/
 node_modules/
 /test-results/
 /playwright-report/
 output/
+logs/
 execution/
 playwright-report/
 test-results/
@@ -182,6 +184,7 @@ workflow copy/
 streamlit_app_3.py
 tools.md
 tools/
+
 
 # User stories (if not needed in git)
 user_stories/

@@ -1,5 +1,4 @@
-"""
-Code Generator Agent - Generate TypeScript test code from execution reports
+"""Code Generator Agent Node - Generate TypeScript test code from execution reports
 Purpose: Read test execution reports and produce automation code
 Does NOT interact with browser - that's Test Executor's job
 
@@ -9,15 +8,17 @@ This is a SIMPLIFIED version of the old Generator that only handles code generat
 import os
 import json
 import re
-from typing import Dict, List
+from typing import Dict, List, Any
+from typing import Optional
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage
+from src.core.workflow_state import WorkflowState
 
 from dotenv import load_dotenv
 load_dotenv()
 
 
-class CodeGenerator:
+class _CodeGeneratorHelper:
     """Generate TypeScript test code from execution reports"""
     
     def __init__(self, model: str = "gpt-4o-mini", temperature: float = 0.7):
@@ -31,36 +32,27 @@ class CodeGenerator:
         page_models: Dict,
         page_model_files: Dict[str, str],
         test_data_files: Dict[str, str],
-        home_url: str = None
+        home_url: 'Optional[str]' = None,
+        mcp=None
     ) -> Dict[str, str]:
         """
-        Generate TypeScript test code from execution report
-        
-        Args:
-            execution_report: Report from TestExecutor with steps, verifications, etc.
-            page_models: Dict of page object models
-            page_model_files: Dict of page object file paths → code
-            test_data_files: Dict of test data file paths
-            home_url: Application URL
-            
-        Returns:
-            {filename: str, code: str, status: str}
+        Generate TypeScript test code from execution report using MCP tools
         """
         print("\n" + "="*60)
         print(f"CODE GENERATOR - {execution_report['scenario_name']}")
         print("="*60 + "\n")
-        
+
         scenario_id = execution_report.get("scenario_id", "unknown")
         scenario_name = execution_report.get("scenario_name", "Unknown")
-        
+
         # Determine filename from report or generate one
         filename = self._determine_filename(execution_report, scenario_id)
-        
+
         print(f"📝 Generating code for: {scenario_name}")
         print(f"   Execution Status: {execution_report.get('execution_status', 'UNKNOWN')}")
         print(f"   Steps: {len(execution_report.get('execution_trace', []))}")
         print(f"   Target file: {filename}\n")
-        
+
         # Only generate code for completed scenarios
         if execution_report.get("execution_status") not in ["COMPLETED"]:
             print(f"⚠️  Skipping code generation - execution status: {execution_report.get('execution_status', 'UNKNOWN')}")
@@ -70,20 +62,31 @@ class CodeGenerator:
                 "status": "SKIPPED",
                 "reason": f"Execution status is {execution_report.get('execution_status', 'UNKNOWN')}, not COMPLETED"
             }
-        
+
         try:
+            # Retrieve test log using MCP tool
+            test_log = None
+            if mcp:
+                try:
+                    test_log = mcp.call_tool("generator_read_log", {})
+                    print("📖 Test log retrieved from MCP.")
+                except Exception as e:
+                    print(f"⚠️ MCP log retrieval failed: {e}")
+            else:
+                print("⚠️ MCP session not provided, skipping log retrieval.")
+
             # Calculate relative paths for imports
             test_dir_depth = filename.count('/')
             relative_prefix = '../' * test_dir_depth
-            
+
             # Build page object imports
             print("🔧 Building page object imports...")
             page_imports_str, page_instances_str, available_methods_str = self._build_page_object_info(
-                page_models, 
-                page_model_files, 
+                page_models,
+                page_model_files,
                 relative_prefix
             )
-            
+
             # Build test data import
             print("📦 Building test data imports...")
             test_data_import, test_data_var = self._build_test_data_import(
@@ -91,15 +94,15 @@ class CodeGenerator:
                 scenario_id,
                 relative_prefix
             )
-            
+
             # Format execution steps for LLM
             print("📋 Formatting execution log...")
             steps_text = self._format_execution_steps(execution_report.get('execution_trace', []))
-            
+
             # Format verifications - from expected_results in parsed scenario (if available)
             print("✅ Formatting expected results...")
             verify_text = self._format_verifications(execution_report.get('expected_results', []))
-            
+
             # Generate code using LLM
             print("🤖 Generating TypeScript code...")
             code = self._generate_typescript_code(
@@ -124,29 +127,42 @@ class CodeGenerator:
             imports.append("import { test, expect } from '@playwright/test';")
             code = "\n".join(imports) + "\n\n" + code
 
-            # Save to file
+            # Save using MCP tool if available
             output_file = f"{self.generated_dir}/{scenario_id}.spec.ts"
             os.makedirs(os.path.dirname(output_file), exist_ok=True)
-            with open(output_file, 'w') as f:
-                f.write(code)
-            
-            print(f"✓ Code generated: {output_file}\n")
+            if mcp:
+                try:
+                    mcp.call_tool("generator_write_test", {
+                        "fileName": output_file,
+                        "code": code
+                    })
+                    print(f"✓ Code written via MCP: {output_file}\n")
+                except Exception as e:
+                    print(f"⚠️ MCP test write failed: {e}")
+                    with open(output_file, 'w') as f:
+                        f.write(code)
+                    print(f"✓ Code written locally: {output_file}\n")
+            else:
+                with open(output_file, 'w') as f:
+                    f.write(code)
+                print(f"✓ Code written locally: {output_file}\n")
+
             print("="*60)
             print("✅ CODE GENERATION COMPLETE")
             print("="*60 + "\n")
-            
+
             return {
                 "filename": filename,
                 "code": code,
                 "status": "SUCCESS",
                 "output_file": output_file
             }
-            
+
         except Exception as e:
             print(f"\n❌ Code generation error: {e}")
             import traceback
             traceback.print_exc()
-            
+
             return {
                 "filename": filename,
                 "code": "",
@@ -160,7 +176,7 @@ class CodeGenerator:
         page_models: Dict,
         page_model_files: Dict[str, str],
         test_data_files: Dict[str, str],
-        home_url: str = None
+        home_url: 'Optional[str]' = None
     ) -> Dict:
         """Generate code for multiple execution reports"""
         
@@ -333,7 +349,7 @@ class CodeGenerator:
         self,
         scenario_name: str,
         scenario_id: str,
-        home_url: str,
+        home_url: Optional[str],
         test_data_var: str,
         page_imports_str: str,
         test_data_import: str,
@@ -382,8 +398,19 @@ Return ONLY TypeScript code, no markdown."""
 
         try:
             response = self.llm.invoke([HumanMessage(content=prompt)])
-            code = response.content.strip()
-            
+            code = None
+            if hasattr(response, 'content'):
+                if isinstance(response.content, str):
+                    code = response.content.strip()
+                elif isinstance(response.content, list):
+                    code = '\n'.join([str(part) for part in response.content if isinstance(part, str)])
+                else:
+                    code = str(response.content)
+            elif isinstance(response, list):
+                code = '\n'.join([str(part) for part in response if isinstance(part, str)])
+            else:
+                code = str(response)
+
             # Clean up markdown fences if present
             if code.startswith("```"):
                 parts = code.split("```")
@@ -391,8 +418,80 @@ Return ONLY TypeScript code, no markdown."""
                 if code.startswith("typescript") or code.startswith("ts"):
                     code = code[10:] if code.startswith("typescript") else code[2:]
                 code = code.strip()
-            
+
             return code
-            
+
         except Exception as e:
             return f"// Error generating code: {e}"
+
+
+# ==========================================================
+# LANGGRAPH NODE FUNCTION
+# ==========================================================
+
+def code_generator_node(state: WorkflowState) -> Dict[str, Any]:
+    """
+    Code Generator node: Generates Playwright test code from execution reports.
+    
+    Reads from state:
+    - execution_reports
+    - page_model_files
+    - test_data_files
+    
+    Writes to state:
+    - generated_tests
+    - current_step
+    - errors (if any)
+    """
+    print("\n" + "="*60)
+    print("💻 CODE GENERATOR NODE - Creating Test Code")
+    print("="*60 + "\n")
+    
+    try:
+        # Extract inputs from state
+        execution_reports = state.get('execution_reports', [])
+        page_model = state.get('page_model', {})
+        page_model_files = state.get('page_model_files', {})
+        test_data_files = state.get('test_data_files', {})
+        application_url = state.get('application_url', '')
+        
+        # Validate inputs
+        if not execution_reports:
+            return {
+                **state,
+                "warnings": state.get("warnings", []) + ["No execution reports to generate code from"],
+                "generated_tests": {},
+                "current_step": "complete"
+            }
+        
+        print(f"Generating code for {len(execution_reports)} execution reports...")
+        
+        # Initialize and run code generator
+        generator = _CodeGeneratorHelper()
+        generated_tests = generator.generate_multiple(
+            execution_reports=execution_reports,
+            page_models=page_model,
+            page_model_files=page_model_files,
+            test_data_files=test_data_files,
+            home_url=application_url
+        )
+        
+        print(f"\n✅ Code generation complete: {generated_tests.get('generated', 0)} tests generated\n")
+        
+        return {
+            **state,
+            "generated_tests": generated_tests,
+            "current_step": "complete",
+            "errors": state.get("errors", [])
+        }
+        
+    except Exception as e:
+        print(f"\n❌ Code Generator node error: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        return {
+            **state,
+            "errors": state.get("errors", []) + [f"Code Generator failed: {str(e)}"],
+            "current_step": "code_generation_failed"
+        }
